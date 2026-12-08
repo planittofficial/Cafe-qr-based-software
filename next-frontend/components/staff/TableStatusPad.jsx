@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, MoreVertical, Receipt } from "lucide-react";
 import { getOrderStatusPalette } from "../../lib/orderStatusPalette";
 
@@ -49,9 +49,9 @@ function getTableStatus(group) {
     ? group.orders.map((order) => String(order?.status || "").toLowerCase().trim())
     : [];
 
-  const priority = ["pending", "accepted", "preparing", "ready", "served", "paid", "rejected"];
-  for (const status of priority) {
-    if (statuses.includes(status)) return status;
+  if (statuses.includes("pending")) return "pending";
+  if (statuses.some((s) => ["accepted", "preparing", "baking", "ready", "served"].includes(s))) {
+    return "accepted";
   }
   return statuses[0] || "";
 }
@@ -84,11 +84,23 @@ export function TableStatusPad({
   onSelectTable,
   onOpenKot,
   onMarkTablePaid,
+  onHoldShiftTable,
   blinkingTableNumbers = {},
   selectedTableNumber = null,
 }) {
   const isDark = useIsDarkMode();
   const [openMenuTable, setOpenMenuTable] = useState(null);
+  const holdTimerRef = useRef(null);
+  const holdTriggeredRef = useRef(false);
+  const holdStartRef = useRef(null);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartRef.current = null;
+  };
   const activeTables = buildTableStatusMap(groups);
   const highestActiveTable = activeTables.size ? Math.max(...activeTables.keys()) : 0;
   const displayCount = Math.max(DEFAULT_TABLE_COUNT, toPositiveNumber(totalTables) || 0, highestActiveTable);
@@ -103,6 +115,10 @@ export function TableStatusPad({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [openMenuTable]);
+
+  useEffect(() => {
+    return () => clearHoldTimer();
+  }, []);
 
   if (!displayCount) return null;
 
@@ -121,10 +137,7 @@ export function TableStatusPad({
       <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold">
         {[
           ["pending", "Pending"],
-          ["accepted", "Accepted"],
-          ["preparing", "Preparing"],
-          ["ready", "Ready"],
-          ["served", "Served"],
+          ["accepted", "Order Accepted"],
           ["free", "Free"],
         ].map(([status, label]) => {
           const palette = status === "free" ? null : getOrderStatusPalette(status);
@@ -187,7 +200,41 @@ export function TableStatusPad({
               key={tableNumber}
               role="button"
               tabIndex={0}
-              onClick={() => {
+              onPointerDown={(event) => {
+                if (!isActive || !onHoldShiftTable) return;
+                if (event.pointerType === "mouse" && event.button !== 0) return;
+                clearHoldTimer();
+                holdTriggeredRef.current = false;
+                holdStartRef.current = { x: event.clientX, y: event.clientY };
+                holdTimerRef.current = window.setTimeout(() => {
+                  holdTriggeredRef.current = true;
+                  holdTimerRef.current = null;
+                  setOpenMenuTable(null);
+                  onHoldShiftTable(selectPayload);
+                }, 500);
+              }}
+              onPointerMove={(event) => {
+                if (!holdTimerRef.current || !holdStartRef.current) return;
+                const dx = Math.abs(event.clientX - holdStartRef.current.x);
+                const dy = Math.abs(event.clientY - holdStartRef.current.y);
+                if (dx > 10 || dy > 10) {
+                  clearHoldTimer();
+                }
+              }}
+              onPointerUp={clearHoldTimer}
+              onPointerLeave={clearHoldTimer}
+              onPointerCancel={clearHoldTimer}
+              onContextMenu={(event) => {
+                if (isActive && onHoldShiftTable) event.preventDefault();
+              }}
+              onClick={(event) => {
+                clearHoldTimer();
+                if (holdTriggeredRef.current) {
+                  holdTriggeredRef.current = false;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  return;
+                }
                 setOpenMenuTable(null);
                 if (onSelectTable) onSelectTable(selectPayload);
               }}
@@ -227,7 +274,7 @@ export function TableStatusPad({
                   </span>
                 )}
                 <span className="mt-1.5 text-[10px] font-bold uppercase tracking-[0.2em] opacity-90 sm:text-[11px]">
-                  {tableStatus}
+                  {tableStatus === "accepted" ? "Order Accepted" : tableStatus}
                 </span>
                 {isActive && (
                   <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.14em] opacity-75 sm:text-[10px]">

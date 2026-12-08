@@ -20,6 +20,11 @@ import {
   isKitchenLiveOrder,
 } from "../../../lib/staffOrderFilters";
 import { ordersBusinessDayQueryString } from "../../../lib/staffOrderRange";
+import {
+  buildCigaretteCategorySet,
+  isCigaretteMenuItem,
+  normalizeCigaretteCategory,
+} from "../../../lib/cigaretteMenu";
 import { useClientAuth } from "../../../lib/useClientAuth";
 import { AppLoading } from "../../../components/AppLoading";
 import { StaffShell } from "../../../components/StaffShell";
@@ -83,6 +88,7 @@ export default function KitchenRevenuePage() {
   const cafeId = useMemo(() => String(user?.cafeId || "").trim(), [user?.cafeId]);
 
   const [cafeInfo, setCafeInfo] = useState(null);
+  const [menuItems, setMenuItems] = useState([]);
   const [liveOrders, setLiveOrders] = useState([]);
   const [businessDayOrders, setBusinessDayOrders] = useState([]);
   const [todayAllOrders, setTodayAllOrders] = useState([]);
@@ -111,7 +117,7 @@ export default function KitchenRevenuePage() {
         const businessDayQs = ordersBusinessDayQueryString({ startHour: 1 });
         const todayRevenueQs = `${businessDayQs}&scope=history&status=paid&dateField=paidAt&orderType=all`;
         const monthQs = `${monthToDateOrdersQueryString()}&orderType=all`;
-        const [liveList, todayAllList, todayRevenueList, monthList, cafeData] =
+        const [liveList, todayAllList, todayRevenueList, monthList, cafeData, staffMenu] =
           await Promise.all([
             apiFetch(`/api/orders/${cafeId}?scope=kitchen_live`, {
               headers: { ...authHeaders() },
@@ -126,6 +132,9 @@ export default function KitchenRevenuePage() {
               headers: { ...authHeaders() },
             }),
             getCafeWithCache(cafeId, { force: forceStatic }),
+            apiFetch(`/api/menu/${cafeId}/staff`, {
+              headers: { ...authHeaders() },
+            }).catch(() => []),
           ]);
 
         const safeTodayAll = Array.isArray(todayAllList) ? todayAllList : [];
@@ -135,6 +144,7 @@ export default function KitchenRevenuePage() {
         setTodayOrders(Array.isArray(todayRevenueList) ? todayRevenueList : []);
         setMonthOrders(Array.isArray(monthList) ? monthList : []);
         setCafeInfo(cafeData || null);
+        setMenuItems(Array.isArray(staffMenu) ? staffMenu : []);
       } catch (e) {
         setError(e?.message || "Failed to load revenue");
       } finally {
@@ -220,11 +230,25 @@ export default function KitchenRevenuePage() {
   }, [liveOrders, businessDayOrders, todayOrders, monthOrders, cafeInfo]);
 
   const topSellingItem = useMemo(() => {
+    const cigaretteCategorySet = buildCigaretteCategorySet(cafeInfo);
+    const menuById = new Map(
+      (Array.isArray(menuItems) ? menuItems : []).map((m) => [String(m._id), m]),
+    );
+    const isCigaretteLine = (line) => {
+      const menuDoc = menuById.get(String(line?.menuItemId || ""));
+      if (menuDoc && isCigaretteMenuItem(menuDoc, cigaretteCategorySet)) return true;
+      if (isCigaretteMenuItem(line, cigaretteCategorySet)) return true;
+      const cat = normalizeCigaretteCategory(line?.category || menuDoc?.category);
+      return Boolean(cat && cat.includes("cigaret"));
+    };
+
     const itemStats = new Map();
     for (const order of todayAllOrders) {
       if (String(order?.status || "").trim().toLowerCase() === "rejected") continue;
+      if (isCigaretteOrder(order)) continue;
       const seenInOrder = new Set();
       for (const line of Array.isArray(order?.items) ? order.items : []) {
+        if (isCigaretteLine(line)) continue;
         const qty = Math.max(0, Number(line?.qty || 0));
         if (!qty) continue;
         const name = String(line?.name || "").trim() || "Item";
@@ -252,7 +276,7 @@ export default function KitchenRevenuePage() {
         b.revenue - a.revenue,
     );
     return sorted[0] || null;
-  }, [todayAllOrders]);
+  }, [todayAllOrders, cafeInfo, menuItems]);
 
   if (!authReady) {
     return (

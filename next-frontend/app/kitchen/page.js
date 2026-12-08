@@ -110,15 +110,6 @@ function kitchenActionButtonClass(kind) {
   if (kind === "accepted") {
     return `${shared} border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100`;
   }
-  if (kind === "preparing") {
-    return `${shared} border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100`;
-  }
-  if (kind === "ready") {
-    return `${shared} border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100`;
-  }
-  if (kind === "served") {
-    return `${shared} border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100`;
-  }
   if (kind === "paid") {
     return `${shared} border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100`;
   }
@@ -230,6 +221,8 @@ export default function KitchenPage() {
   const [mobilePrintOrder, setMobilePrintOrder] = useState(null);
   const [mobilePrintBillType, setMobilePrintBillType] = useState("customer");
   const [postPrintPromptOrder, setPostPrintPromptOrder] = useState(null);
+  const [shiftTableSource, setShiftTableSource] = useState(null);
+  const [shiftTableBusy, setShiftTableBusy] = useState(false);
   const tableCardRefs = useRef({});
   const pendingAlertOrderIdsRef = useRef(new Set());
   const alertTimeoutRef = useRef(null);
@@ -850,6 +843,89 @@ export default function KitchenPage() {
       await setStatus(order._id, "paid");
     }
     setBlinkingTables((prev) => ({ ...prev, [tableNumber]: false }));
+  };
+
+  const handleShiftTable = async (toTableNumber) => {
+    const fromTableNumber = Number(shiftTableSource?.tableNumber || 0);
+    const targetNumber = Number(toTableNumber || 0);
+    if (!fromTableNumber || !targetNumber || fromTableNumber === targetNumber) return;
+
+    setShiftTableBusy(true);
+    setError("");
+    try {
+      const result = await apiFetch("/api/orders/shift-table", {
+        method: "POST",
+        headers: { ...(token ? authHeaders() : {}) },
+        body: JSON.stringify({ cafeId, fromTableNumber, toTableNumber: targetNumber }),
+      });
+      const movedOrders = Array.isArray(result?.orders) ? result.orders : [];
+      if (movedOrders.length > 0) {
+        setOrders((prev) => {
+          let next = prev;
+          for (const moved of movedOrders) {
+            next = upsertOrder(next, moved);
+          }
+          return filterKitchenLiveOrders(next);
+        });
+      } else {
+        setOrders((prev) =>
+          prev.map((o) =>
+            Number(o?.tableNumber) === fromTableNumber ? { ...o, tableNumber: targetNumber } : o
+          )
+        );
+      }
+      if (Number(selectedTableKey) === fromTableNumber) {
+        setSelectedTableKey(String(targetNumber));
+      }
+      if (Number(quickOrderDraft.tableNumber) === fromTableNumber) {
+        setQuickOrderDraft((prev) => ({ ...prev, tableNumber: String(targetNumber) }));
+      }
+      setShiftTableSource(null);
+      showAlert(`Shifted Table ${fromTableNumber} bill to Table ${targetNumber}.`, "success");
+      playSuccess();
+    } catch (e) {
+      setError(e.message || "Failed to shift table bill");
+    } finally {
+      setShiftTableBusy(false);
+    }
+  };
+
+  const handleRemoveOrderItem = async (order, itemIndex) => {
+    if (!order?._id) return;
+    const currentItems = Array.isArray(order.items) ? order.items : [];
+    if (itemIndex < 0 || itemIndex >= currentItems.length) return;
+    const removedItem = currentItems[itemIndex];
+
+    if (currentItems.length <= 1) {
+      const confirmed = typeof window !== "undefined"
+        ? window.confirm(`Remove "${removedItem?.name || "last item"}" and reject this order?`)
+        : false;
+      if (confirmed) {
+        await setStatus(order._id, "rejected");
+      }
+      return;
+    }
+
+    const nextItems = currentItems
+      .filter((_, idx) => idx !== itemIndex)
+      .map((it) => ({ menuItemId: it.menuItemId, qty: Number(it.qty || 1) }));
+
+    setLoading(true);
+    setError("");
+    try {
+      const updated = await apiFetch(`/api/orders/${order._id}`, {
+        method: "PUT",
+        headers: { ...(token ? authHeaders() : {}) },
+        body: JSON.stringify({ items: nextItems }),
+      });
+      setOrders((prev) => filterKitchenLiveOrders(upsertOrder(prev, updated)));
+      showAlert(`Removed ${removedItem?.name || "item"} and recalculated bill.`, "info", 4000);
+      playSuccess();
+    } catch (e) {
+      setError(e.message || "Failed to remove item");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const openNewOrderEditor = () => {
@@ -1806,13 +1882,14 @@ export default function KitchenPage() {
         <div className="block lg:hidden">
           <TableStatusPad
             title="Tables"
-            subtitle="Click a table to take an order, or tap ⋮ for KOT & billing."
+            subtitle="Tap to order · Hold occupied table to shift · ⋮ for KOT & Paid."
             totalTables={cafeInfo?.numberOfTables}
             groups={groupedOrders}
             expandedTables={expandedTables}
             onSelectTable={handleDialPadTableSelect}
             onOpenKot={openKotModal}
             onMarkTablePaid={handleMarkTablePaid}
+            onHoldShiftTable={(selection) => setShiftTableSource(selection)}
             blinkingTableNumbers={blinkingTables}
             selectedTableNumber={selectedGroup?.tableNumber}
           />
@@ -1852,13 +1929,14 @@ export default function KitchenPage() {
           <div className="min-w-0">
             <TableStatusPad
               title="Tables"
-              subtitle="Click a table to take an order, or tap ⋮ for KOT & billing."
+              subtitle="Tap to order · Hold occupied table to shift · ⋮ for KOT & Paid."
               totalTables={cafeInfo?.numberOfTables}
               groups={groupedOrders}
               expandedTables={expandedTables}
               onSelectTable={handleDialPadTableSelect}
               onOpenKot={openKotModal}
               onMarkTablePaid={handleMarkTablePaid}
+              onHoldShiftTable={(selection) => setShiftTableSource(selection)}
               blinkingTableNumbers={blinkingTables}
               selectedTableNumber={quickOrderDraft.tableNumber ? Number(quickOrderDraft.tableNumber) : (selectedGroup?.tableNumber || null)}
             />
@@ -2636,7 +2714,7 @@ export default function KitchenPage() {
                             className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide shadow-sm ${statusPalette.pillClassName || ""}`}
                             style={statusPalette.pillStyle}
                           >
-                            {statusPalette.normalized || groupedStatus}
+                            {statusPalette.label || statusPalette.normalized || groupedStatus}
                           </div>
                           <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
                             <ChevronDown
@@ -2676,7 +2754,7 @@ export default function KitchenPage() {
                                     className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold uppercase ${orderPalette.pillClassName || ""}`}
                                     style={orderPalette.pillStyle}
                                   >
-                                    {orderPalette.normalized || o.status}
+                                    {orderPalette.label || orderPalette.normalized || o.status}
                                   </div>
                                 </div>
 
@@ -2797,7 +2875,7 @@ export default function KitchenPage() {
                                   );
                                 })()}
 
-                                <div className="mt-1.5 grid grid-cols-3 gap-1 sm:grid-cols-5">
+                                <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                                   <Button
                                     variant="outline"
                                     size="sm"
@@ -2813,29 +2891,18 @@ export default function KitchenPage() {
                                     size="sm"
                                     className="w-full justify-center px-1.5 py-1 text-[11px] font-extrabold"
                                     onClick={() => setStatus(o._id, "accepted")}
-                                    disabled={loading}
+                                    disabled={loading || orderPalette.normalized === "accepted"}
                                   >
-                                    Accept
+                                    Order Accepted
                                   </Button>
                                   <Button
                                     variant="outline"
                                     size="sm"
-                                    className="w-full justify-center px-1.5 py-1 text-[11px] font-extrabold"
-                                    onClick={() =>
-                                      setStatus(o._id, "preparing")
-                                    }
+                                    className="w-full justify-center px-1.5 py-1 text-[11px] font-extrabold text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                                    onClick={() => setStatus(o._id, "paid")}
                                     disabled={loading}
                                   >
-                                    Prep
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="w-full justify-center px-1.5 py-1 text-[11px] font-extrabold"
-                                    onClick={() => setStatus(o._id, "ready")}
-                                    disabled={loading}
-                                  >
-                                    Ready
+                                    Mark Paid
                                   </Button>
                                   <Button
                                     variant="danger"
@@ -3072,23 +3139,15 @@ export default function KitchenPage() {
                               onClick={() => setStatus(o._id, "accepted")}
                               disabled={loading}
                             >
-                              Accepted
+                              Order Accepted
                             </Button>
                             <Button
                               variant="outline"
                               className="w-full justify-center"
-                              onClick={() => setStatus(o._id, "preparing")}
+                              onClick={() => setStatus(o._id, "paid")}
                               disabled={loading}
                             >
-                              Preparing
-                            </Button>
-                            <Button
-                              variant="outline"
-                              className="w-full justify-center"
-                              onClick={() => setStatus(o._id, "ready")}
-                              disabled={loading}
-                            >
-                              Ready
+                              Mark Paid
                             </Button>
                             <Button
                               variant="danger"
@@ -3180,24 +3239,7 @@ export default function KitchenPage() {
                 <div className="grid grid-cols-1 gap-3">
                   {selectedGroup.orders.map((o, index) => {
                     const orderPalette = getOrderStatusPalette(o.status);
-                    const normalizedOrderStatus = String(o?.status || "")
-                      .toLowerCase()
-                      .trim();
-                    const statusSteps = [
-                      { key: "pending", label: "New" },
-                      { key: "accepted", label: "Accepted" },
-                      { key: "preparing", label: "Preparing" },
-                      { key: "ready", label: "Ready" },
-                      { key: "served", label: "Served" },
-                    ];
-                    const activeStatusIndex = statusSteps.findIndex(
-                      (step) =>
-                        step.key ===
-                        (normalizedOrderStatus === "baking"
-                          ? "preparing"
-                          : normalizedOrderStatus),
-                    );
-                    const nextStatusKey = statusSteps[activeStatusIndex + 1]?.key || "";
+                    const normalizedOrderStatus = orderPalette.normalized;
                     const canPrintChefBill = !["rejected"].includes(normalizedOrderStatus);
                     const canPrintCustomerBill = !["rejected"].includes(normalizedOrderStatus);
                     const itemCount = (
@@ -3226,7 +3268,7 @@ export default function KitchenPage() {
                                 className={`rounded-md border px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide ${orderPalette.pillClassName || ""}`}
                                 style={orderPalette.pillStyle}
                               >
-                                {orderPalette.normalized || o.status}
+                                {orderPalette.label || orderPalette.normalized || o.status}
                               </div>
                             </div>
                             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-slate-600">
@@ -3241,17 +3283,18 @@ export default function KitchenPage() {
 
                         <div className="p-3">
                           <div className="overflow-hidden rounded-xl border border-slate-200">
-                            <div className="grid grid-cols-[1fr_auto_auto] gap-2 bg-slate-100 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-2 bg-slate-100 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
                               <span>Item</span>
                               <span>Qty</span>
                               <span>Total</span>
+                              <span className="sr-only">Action</span>
                             </div>
                             <div className="divide-y divide-slate-100">
                               {(Array.isArray(o.items) ? o.items : []).map(
                                 (it, idx) => (
                                   <div
                                     key={idx}
-                                    className="grid grid-cols-[1fr_auto_auto] gap-2 px-3 py-2 text-[13px]"
+                                    className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-3 py-2 text-[13px]"
                                   >
                                     <div className="min-w-0">
                                       <div className="break-words font-bold text-slate-900">
@@ -3268,6 +3311,16 @@ export default function KitchenPage() {
                                     <div className="text-right font-black tabular-nums text-slate-900">
                                       Rs {lineItemTotal(it).toFixed(0)}
                                     </div>
+                                    <button
+                                      type="button"
+                                      disabled={loading}
+                                      onClick={() => handleRemoveOrderItem(o, idx)}
+                                      aria-label={`Remove ${lineItemLabel(it)} from order`}
+                                      title="Remove item"
+                                      className="inline-flex h-7 items-center justify-center rounded-md border border-red-200 bg-red-50 px-2 text-[11px] font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                                    >
+                                      Remove
+                                    </button>
                                   </div>
                                 ),
                               )}
@@ -3394,108 +3447,19 @@ export default function KitchenPage() {
                           </div>
 
                           <div className="mt-3 rounded-xl border border-slate-200/90 bg-white p-2.5 sm:p-3">
-                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
-                              <div className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">
-                                Order progress
-                              </div>
-                              <div className="text-[11px] font-semibold text-slate-500">
-                                Tap the next step as the order moves
-                              </div>
-                            </div>
-                            <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-                              {statusSteps.map((step, stepIndex) => {
-                                const isCurrent = activeStatusIndex === stepIndex;
-                                const isComplete = activeStatusIndex > stepIndex;
-                                return (
-                                  <div
-                                    key={step.key}
-                                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-[11px] font-extrabold uppercase tracking-[0.08em] ${
-                                      isCurrent
-                                        ? "border-orange-300 bg-orange-50 text-orange-900"
-                                        : isComplete
-                                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                          : "border-slate-200 bg-slate-50 text-slate-500"
-                                    }`}
-                                  >
-                                    <span
-                                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] ${
-                                        isCurrent
-                                          ? "bg-orange-500 text-white"
-                                          : isComplete
-                                            ? "bg-emerald-500 text-white"
-                                            : "bg-white text-slate-400 ring-1 ring-slate-200"
-                                      }`}
-                                    >
-                                      {isComplete ? "✓" : stepIndex + 1}
-                                    </span>
-                                    <span className="min-w-0 truncate">{step.label}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
                             <div className="mb-2 px-1 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">
-                              Update status
+                              Order status
                             </div>
-                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            <div className="grid grid-cols-2 gap-2">
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className={kitchenActionButtonClass("accepted")}
                                 onClick={() => setStatus(o._id, "accepted")}
-                                disabled={loading || nextStatusKey !== "accepted"}
+                                disabled={loading || normalizedOrderStatus !== "pending"}
                                 aria-label="Mark order as accepted"
                               >
-                                Accept order
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className={kitchenActionButtonClass(
-                                  "preparing",
-                                )}
-                                onClick={() => setStatus(o._id, "preparing")}
-                                disabled={loading || nextStatusKey !== "preparing"}
-                                aria-label="Mark order as preparing"
-                              >
-                                Start preparing
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className={kitchenActionButtonClass("ready")}
-                                onClick={() => setStatus(o._id, "ready")}
-                                disabled={loading || nextStatusKey !== "ready"}
-                                aria-label="Mark order as ready"
-                              >
-                                Mark ready
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className={kitchenActionButtonClass("served")}
-                                onClick={() => setStatus(o._id, "served")}
-                                disabled={loading || nextStatusKey !== "served"}
-                                aria-label="Mark order as served"
-                              >
-                                Mark served
-                              </Button>
-                            </div>
-
-                            <div className="my-3 border-t border-slate-100" />
-                            <div className="mb-2 px-1 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">
-                              Order tools
-                            </div>
-                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className={kitchenActionButtonClass("edit")}
-                                type="button"
-                                onClick={() => openEditOrderEditor(o)}
-                                disabled={loading || editorSaving}
-                              >
-                                Edit order
+                                {normalizedOrderStatus === "accepted" ? "Order Accepted ✓" : "Order Accepted"}
                               </Button>
                               <Button
                                 variant="outline"
@@ -3505,7 +3469,24 @@ export default function KitchenPage() {
                                 disabled={loading || normalizedOrderStatus === "paid"}
                                 aria-label="Mark order as paid"
                               >
-                                Mark paid
+                                Mark Paid
+                              </Button>
+                            </div>
+
+                            <div className="my-3 border-t border-slate-100" />
+                            <div className="mb-2 px-1 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">
+                              Order tools
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className={kitchenActionButtonClass("edit")}
+                                type="button"
+                                onClick={() => openEditOrderEditor(o)}
+                                disabled={loading || editorSaving}
+                              >
+                                Edit order
                               </Button>
                               <Button
                                 variant="danger"
@@ -3701,10 +3682,7 @@ export default function KitchenPage() {
                     className="w-full rounded-2xl border border-slate-200 bg-white/90 p-3 text-sm text-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-orange-300/70"
                   >
                     <option value="pending">Pending</option>
-                    <option value="accepted">Accepted</option>
-                    <option value="preparing">Preparing</option>
-                    <option value="ready">Ready</option>
-                    <option value="served">Served</option>
+                    <option value="accepted">Order Accepted</option>
                   </select>
                 </div>
 
@@ -4015,7 +3993,77 @@ export default function KitchenPage() {
         onUpdateOrderStatus={(orderId, status) => setStatus(orderId, status)}
         onMarkOrderPaid={(orderId) => setStatus(orderId, "paid")}
         onRejectOrder={(orderId) => setStatus(orderId, "rejected")}
+        onRemoveOrderItem={(order, idx) => handleRemoveOrderItem(order, idx)}
       />
+
+      {shiftTableSource ? (
+        <div
+          className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shift-table-modal-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-[0.18em] text-orange-700 dark:text-orange-400">
+                  Shift Table Bill
+                </div>
+                <h2
+                  id="shift-table-modal-title"
+                  className="mt-1 text-lg font-black text-slate-950 dark:text-slate-100"
+                >
+                  Move Table {shiftTableSource.tableNumber} to another table
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftTableSource(null)}
+                disabled={shiftTableBusy}
+                aria-label="Close shift table dialog"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              Select a free destination table to transfer the entire active bill and update reservation status.
+            </p>
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              {Array.from(
+                { length: Math.max(Number(cafeInfo?.numberOfTables || 0), 6) },
+                (_, idx) => idx + 1,
+              ).map((targetNum) => {
+                const isSource = targetNum === Number(shiftTableSource.tableNumber);
+                const isOccupied = groupedOrders.some(
+                  (g) => Number(g.tableNumber) === targetNum && g.orders.length > 0,
+                );
+                const disabled = isSource || isOccupied || shiftTableBusy;
+                return (
+                  <button
+                    key={targetNum}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => handleShiftTable(targetNum)}
+                    className={`flex flex-col items-center justify-center rounded-xl border px-3 py-3 text-center transition ${
+                      isSource
+                        ? "border-orange-300 bg-orange-50 text-orange-800 opacity-75 dark:border-orange-800 dark:bg-orange-950/30 dark:text-orange-300"
+                        : isOccupied
+                          ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-60 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500"
+                          : "border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:border-emerald-400 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200 dark:hover:bg-emerald-950/60"
+                    }`}
+                  >
+                    <span className="text-base font-black">Table {targetNum}</span>
+                    <span className="mt-0.5 text-[10px] font-bold uppercase tracking-wider">
+                      {isSource ? "Current" : isOccupied ? "Reserved" : "Free"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* ── Mobile Printer Setup / Direct Print Modal ── */}
       <MobilePrintModal

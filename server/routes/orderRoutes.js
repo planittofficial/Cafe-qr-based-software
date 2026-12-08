@@ -10,6 +10,12 @@ router.post(
   requireRole(["kitchen", "staff", "cafe_admin", "super_admin"]),
   orderController.createStaffOrder
 );
+router.post(
+  "/shift-table",
+  requireAuth,
+  requireRole(["kitchen", "cafe_admin", "super_admin"]),
+  orderController.shiftTableOrders
+);
 router.get("/venue/table/:tableNumber", orderController.listOrdersByTableVenue);
 router.get("/:cafeId/mine", orderController.listMyOrdersInCafe);
 router.get("/:cafeId/table/:tableNumber", orderController.listOrdersByTable);

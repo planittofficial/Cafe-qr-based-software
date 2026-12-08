@@ -1,7 +1,17 @@
 function normalizeStatus(status) {
   const value = String(status || "").toLowerCase().trim();
-  return value === "baking" ? "preparing" : value;
+  if (["baking", "preparing", "ready", "served"].includes(value)) {
+    return "accepted";
+  }
+  return value;
 }
+
+const STATUS_LABELS = {
+  pending: "Pending",
+  accepted: "Order Accepted",
+  paid: "Paid",
+  rejected: "Rejected",
+};
 
 const STATUS_STYLES = {
   pending: {
@@ -130,6 +140,7 @@ export function getOrderStatusPalette(status) {
   const normalized = normalizeStatus(status);
   return {
     normalized,
+    label: STATUS_LABELS[normalized] || normalized,
     ...(STATUS_STYLES[normalized] || STATUS_STYLES.default),
   };
 }

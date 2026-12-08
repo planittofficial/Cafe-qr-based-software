@@ -1,15 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clock, History, Search, SlidersHorizontal, X } from "lucide-react";
+import { Clock, History, MoreVertical, Printer, Search, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "../../lib/api";
 import { authHeaders } from "../../lib/auth";
+import { getCafeWithCache } from "../../lib/cafeClient";
 import { useClientAuth } from "../../lib/useClientAuth";
 import { isCigaretteOrder } from "../../lib/staffOrderFilters";
+import { buildReceiptHtml, openPrintWindow } from "../../lib/receiptHtml";
+import { executeThermalPrint, getPrinterPreferences, PRINTER_MODES } from "../../lib/thermalPrint";
 import { Button } from "../ui/Button";
 import { Card, CardContent } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { StaffShell } from "../StaffShell";
+import { MobilePrintModal } from "./MobilePrintModal";
 import { AppLoading } from "../AppLoading";
 import { formatDatetimeLocal, startOfLocalDay } from "../../lib/datetimeLocal";
 import { getCigaretteSalePrice } from "../../lib/cigaretteMenu";
@@ -46,7 +50,7 @@ function formatOrderTime(order) {
   });
 }
 
-function HistoryOrderCard({ order }) {
+function HistoryOrderCard({ order, isMenuOpen, onToggleMenu, onCloseMenu, onPrint }) {
   const cigarette = isCigaretteOrder(order);
   const manual = String(order.source || "").toLowerCase() === "manual";
   const tableLabel = Number(order.tableNumber || 0) > 0 ? `Table ${order.tableNumber}` : "Walk-in";
@@ -54,29 +58,63 @@ function HistoryOrderCard({ order }) {
   const total = historyOrderTotal(order);
 
   return (
-    <Card className="min-w-0 border border-slate-200/90 shadow-sm dark:border-slate-800 dark:bg-slate-900/90">
+    <Card className="relative min-w-0 border border-slate-200/90 shadow-sm dark:border-slate-800 dark:bg-slate-900/90">
       <CardContent className="p-4">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-2">
+        <div className="flex min-w-0 items-start justify-between gap-2">
+          <div className="min-w-0 flex flex-wrap items-center gap-2 pt-0.5">
             <span className="font-black text-slate-900 dark:text-slate-100">
               #{String(order._id).slice(-6).toUpperCase()}
             </span>
             <span className="text-xs font-bold text-slate-500">· {tableLabel}</span>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${cigarette ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
-              {cigarette ? "Cigarette" : "Food"}
-            </span>
-            <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${manual ? "border-amber-200 bg-amber-50 text-amber-900" : "border-sky-200 bg-sky-50 text-sky-900"}`}>
-              {manual ? "Manual" : "QR"}
-            </span>
-            <span className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
-              String(order.status || "").toLowerCase() === "rejected"
-                ? "bg-red-100 text-red-700"
-                : "bg-emerald-100 text-emerald-800"
-            }`}>
-              {order.status}
-            </span>
+          <div className="relative flex shrink-0 items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${cigarette ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+                {cigarette ? "Cigarette" : "Food"}
+              </span>
+              <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${manual ? "border-amber-200 bg-amber-50 text-amber-900" : "border-sky-200 bg-sky-50 text-sky-900"}`}>
+                {manual ? "Manual" : "QR"}
+              </span>
+              <span className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                String(order.status || "").toLowerCase() === "rejected"
+                  ? "bg-red-100 text-red-700"
+                  : "bg-emerald-100 text-emerald-800"
+              }`}>
+                {order.status}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleMenu();
+              }}
+              aria-label={`Options for order ${String(order._id).slice(-6).toUpperCase()}`}
+              aria-expanded={isMenuOpen}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+            >
+              <MoreVertical className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {isMenuOpen ? (
+              <div
+                role="menu"
+                onClick={(event) => event.stopPropagation()}
+                className="absolute right-0 top-8 z-30 min-w-[8rem] rounded-xl border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseMenu();
+                    onPrint(order);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 transition hover:bg-orange-50 hover:text-orange-700 dark:text-slate-100 dark:hover:bg-orange-950/40 dark:hover:text-orange-300"
+                >
+                  <Printer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Print</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -135,6 +173,9 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
   /** @type {"all" | "food" | "cigarette"} */
   const [orderType, setOrderType] = useState("all");
   const [orders, setOrders] = useState([]);
+  const [cafeInfo, setCafeInfo] = useState(null);
+  const [openMenuOrderId, setOpenMenuOrderId] = useState("");
+  const [printModalOrder, setPrintModalOrder] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [paidNotes, setPaidNotes] = useState([]);
@@ -230,10 +271,14 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
       qs.set("scope", "history");
       qs.set("orderType", ot || "all");
       const q = qs.toString();
-      const list = await apiFetch(`/api/orders/${cafeId}${q ? `?${q}` : ""}`, {
-        headers: { ...(token ? authHeaders() : {}) },
-      });
+      const [list, cafeData] = await Promise.all([
+        apiFetch(`/api/orders/${cafeId}${q ? `?${q}` : ""}`, {
+          headers: { ...(token ? authHeaders() : {}) },
+        }),
+        getCafeWithCache(cafeId).catch(() => null),
+      ]);
       setOrders(Array.isArray(list) ? list : []);
+      if (cafeData) setCafeInfo(cafeData);
     } catch (e) {
       setError(e.message || "Failed to load");
     } finally {
@@ -277,12 +322,51 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
     load({ from: nextFrom, to: nextTo, minTotal: "", maxTotal: "", status: "", orderType: "all" });
   };
 
+  const printOrderInBrowser = (order) => {
+    const isCig = isCigaretteOrder(order);
+    const html = buildReceiptHtml(order, cafeInfo, {
+      title: isCig ? "Cigarette Bill" : "Final Bill",
+      tag: "Customer Copy",
+      billType: isCig ? "Counter cigarette sale" : "Order history receipt",
+    });
+    return openPrintWindow(html);
+  };
+
+  const handlePrintHistoryOrder = async (order) => {
+    if (!order) return;
+    const prefs = getPrinterPreferences();
+    if (prefs.mode === PRINTER_MODES.BROWSER) {
+      printOrderInBrowser(order);
+      return;
+    }
+    if (prefs.mode === PRINTER_MODES.ASK) {
+      setPrintModalOrder(order);
+      return;
+    }
+    try {
+      const res = await executeThermalPrint(order, cafeInfo, {
+        mode: prefs.mode,
+        paperSize: prefs.paperSize,
+        billType: "customer",
+        webhookUrl: prefs.webhookUrl,
+      });
+      if (res.status === "browser_fallback") {
+        printOrderInBrowser(order);
+      } else if (res.status === "need_prompt") {
+        setPrintModalOrder(order);
+      }
+    } catch {
+      setPrintModalOrder(order);
+    }
+  };
+
   const navConfig = roleGate === "kitchen"
     ? {
         variant: "kitchen",
         onRefresh: () => load(),
         refreshLabel: "Refresh",
         historyHref: "/kitchen/history",
+        cafeInfo,
       }
     : {
         variant: "history",
@@ -290,6 +374,7 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
         backLabel: dashboardLabel,
         onRefresh: () => load(),
         refreshLabel: "Refresh",
+        cafeInfo,
       };
 
   const titleIcon = (
@@ -484,11 +569,31 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
       </div>
 
       {/* Time-Ordered Orders List */}
+      {openMenuOrderId ? (
+        <div
+          className="fixed inset-0 z-20"
+          aria-hidden="true"
+          onClick={() => setOpenMenuOrderId("")}
+        />
+      ) : null}
       <div className="space-y-3">
         {loading && completedOrders.length === 0 ? (
           <AppLoading label="Loading orders" />
         ) : completedOrders.length > 0 ? (
-          completedOrders.map((order) => <HistoryOrderCard key={order._id} order={order} />)
+          completedOrders.map((order) => (
+            <HistoryOrderCard
+              key={order._id}
+              order={order}
+              isMenuOpen={openMenuOrderId === String(order._id)}
+              onToggleMenu={() =>
+                setOpenMenuOrderId((prev) =>
+                  prev === String(order._id) ? "" : String(order._id)
+                )
+              }
+              onCloseMenu={() => setOpenMenuOrderId("")}
+              onPrint={handlePrintHistoryOrder}
+            />
+          ))
         ) : cafeId ? (
           <div className="rounded-2xl border border-dashed border-slate-300 px-4 py-10 text-center text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
             No orders match your search or filters.
@@ -519,6 +624,15 @@ export default function StaffOrderHistory({ title, backHref, roleGate, dashboard
           </CardContent>
         </Card>
       ) : null}
+
+      <MobilePrintModal
+        isOpen={Boolean(printModalOrder)}
+        onClose={() => setPrintModalOrder(null)}
+        pendingOrder={printModalOrder}
+        pendingBillType="customer"
+        cafeInfo={cafeInfo}
+        onDirectPrintBrowser={(order) => printOrderInBrowser(order)}
+      />
     </StaffShell>
   );
 }

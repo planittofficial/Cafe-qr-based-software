@@ -39,6 +39,7 @@ export function MobileTableOrderingSheet({
   onUpdateOrderStatus,
   onMarkOrderPaid,
   onRejectOrder,
+  onRemoveOrderItem,
 }) {
   const [quantities, setQuantities] = useState({});
   const [customerName, setCustomerName] = useState("");
@@ -421,7 +422,7 @@ export function MobileTableOrderingSheet({
                             className={`rounded-md border px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider ${palette.pillClassName || ""}`}
                             style={palette.pillStyle}
                           >
-                            {palette.normalized || o.status}
+                            {palette.label || o.status}
                           </div>
                           <span className="mt-1 font-black text-slate-950 dark:text-slate-100">
                             ₹{Number(o.totalAmount || o.subtotalAmount || 0).toFixed(0)}
@@ -429,14 +430,32 @@ export function MobileTableOrderingSheet({
                         </div>
                       </div>
 
-                      {/* Items summary */}
-                      <div className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 rounded-md p-1.5">
-                        {Array.isArray(o.items)
-                          ? o.items.map((it) => `${it.name} ×${it.qty}`).join(" • ")
-                          : ""}
+                      {/* Items list with per-item remove */}
+                      <div
+                        className="mt-1.5 space-y-1 rounded-md bg-slate-50 p-1.5 text-[11px] text-slate-700 dark:bg-slate-800/60 dark:text-slate-200"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {(Array.isArray(o.items) ? o.items : []).map((it, itemIdx) => (
+                          <div key={`${o._id}-${it.menuItemId || itemIdx}`} className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 truncate">
+                              {it.name} ×{it.qty}
+                            </span>
+                            {onRemoveOrderItem ? (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveOrderItem(o, itemIdx)}
+                                aria-label={`Remove ${it.name} from order`}
+                                title={`Remove ${it.name}`}
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold text-red-600 hover:bg-red-100 dark:text-red-400 dark:hover:bg-red-950/50"
+                              >
+                                Remove
+                              </button>
+                            ) : null}
+                          </div>
+                        ))}
                       </div>
 
-                      {/* Quick Status Update Action Buttons */}
+                      {/* Simplified Action Buttons: Order Accepted & Mark Paid */}
                       <div
                         className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 flex-wrap"
                         onClick={(e) => e.stopPropagation()}
@@ -450,7 +469,7 @@ export function MobileTableOrderingSheet({
                                 onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(o._id, "accepted")}
                                 className="h-7 px-2.5 text-[11px] font-black bg-orange-600 hover:bg-orange-700 text-white"
                               >
-                                Accept Order
+                                Order Accepted
                               </Button>
                               <Button
                                 type="button"
@@ -463,37 +482,7 @@ export function MobileTableOrderingSheet({
                               </Button>
                             </>
                           )}
-                          {normStatus === "accepted" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(o._id, "preparing")}
-                              className="h-7 px-2.5 text-[11px] font-black bg-amber-600 hover:bg-amber-700 text-white"
-                            >
-                              Start Preparing
-                            </Button>
-                          )}
-                          {normStatus === "preparing" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(o._id, "ready")}
-                              className="h-7 px-2.5 text-[11px] font-black bg-sky-600 hover:bg-sky-700 text-white"
-                            >
-                              Mark Ready
-                            </Button>
-                          )}
-                          {normStatus === "ready" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(o._id, "served")}
-                              className="h-7 px-2.5 text-[11px] font-black bg-emerald-600 hover:bg-emerald-700 text-white"
-                            >
-                              Mark Served
-                            </Button>
-                          )}
-                          {normStatus === "served" && (
+                          {normStatus !== "paid" && normStatus !== "rejected" && (
                             <Button
                               type="button"
                               size="sm"

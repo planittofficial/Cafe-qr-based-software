@@ -104,6 +104,7 @@ async function resolveOrderItems(cafeId, items, { allowUnavailable = false } = {
   }
 
   const menuIds = normalizedLines.map((line) => line.menuItemId);
+  const uniqueMenuIdCount = new Set(menuIds.map(String)).size;
   const menuQuery = {
     _id: { $in: menuIds },
     cafeId,
@@ -117,7 +118,7 @@ async function resolveOrderItems(cafeId, items, { allowUnavailable = false } = {
     .lean();
 
   const menuMap = new Map(menuDocs.map((doc) => [String(doc._id), doc]));
-  if (menuMap.size !== menuIds.length) {
+  if (menuMap.size !== uniqueMenuIdCount) {
     const error = new Error("One or more items are unavailable or do not belong to this cafe");
     error.status = 400;
     throw error;
@@ -1208,10 +1209,20 @@ exports.updateOrder = async (req, res) => {
       }
       if (nextTableNumber !== null) {
         const cafe = await Cafe.findById(prev.cafeId).lean();
+        let targetTable = null;
         try {
-          await validateTableNumberForCafe(nextTableNumber, cafe);
+          const validated = await findTableForCafe(nextTableNumber, cafe);
+          targetTable = validated.table;
         } catch (error) {
           return res.status(error.status || 400).json({ message: error.message });
+        }
+        if (nextTableNumber !== prevTableNumber) {
+          const conflicting = await findActiveTableFoodOrder(prev.cafeId, nextTableNumber, { tableDoc: targetTable });
+          if (conflicting && String(conflicting._id) !== String(prev._id)) {
+            return res.status(409).json({
+              message: `Table ${nextTableNumber} is currently reserved. Please choose an unreserved table.`,
+            });
+          }
         }
       }
       update.tableNumber = nextTableNumber;
@@ -1335,6 +1346,75 @@ exports.updateOrder = async (req, res) => {
     }
 
     return res.json(order);
+  } catch (error) {
+    return res.status(error.status || 500).json({ message: error.message || "Server error", error });
+  }
+};
+
+exports.shiftTableOrders = async (req, res) => {
+  try {
+    const actorCafeId = req.user?.cafeId ? String(req.user.cafeId) : "";
+    const cafeId = req.user?.role === "super_admin" ? String(req.body?.cafeId || actorCafeId).trim() : actorCafeId;
+    const fromTableNumber = Number(req.body?.fromTableNumber);
+    const toTableNumber = Number(req.body?.toTableNumber);
+
+    if (!cafeId) return res.status(400).json({ message: "cafeId is required" });
+    if (!canAccessCafe(req.user, cafeId)) return forbiddenTenant(res);
+    if (!Number.isInteger(fromTableNumber) || fromTableNumber < 1 || !Number.isInteger(toTableNumber) || toTableNumber < 1) {
+      return res.status(400).json({ message: "Valid source and target table numbers are required" });
+    }
+    if (fromTableNumber === toTableNumber) {
+      return res.status(400).json({ message: "Target table must be different from the current table" });
+    }
+
+    const [fromValidated, toValidated] = await Promise.all([
+      findTableForCafe(fromTableNumber, { _id: cafeId }),
+      findTableForCafe(toTableNumber, { _id: cafeId }),
+    ]);
+
+    const targetConflict = await findActiveTableFoodOrder(cafeId, toTableNumber, { tableDoc: toValidated.table });
+    if (targetConflict) {
+      return res.status(409).json({
+        message: `Table ${toTableNumber} is currently reserved. Please select a free table.`,
+      });
+    }
+
+    const fromCutoff = await getEffectiveTableSessionCutoff(cafeId, fromTableNumber, fromValidated.table);
+    const activeOrders = await Order.find({
+      cafeId,
+      tableNumber: fromTableNumber,
+      status: { $nin: ["paid", "rejected"] },
+      createdAt: { $gte: fromCutoff },
+    })
+      .select("_id")
+      .lean();
+
+    if (activeOrders.length === 0) {
+      return res.status(404).json({ message: `No active orders found on Table ${fromTableNumber}` });
+    }
+
+    const activeIds = activeOrders.map((o) => o._id);
+    await Order.updateMany(
+      { _id: { $in: activeIds } },
+      { $set: { tableNumber: toTableNumber } }
+    );
+
+    const [movedOrders] = await Promise.all([
+      Order.find({ _id: { $in: activeIds } }).sort({ createdAt: -1 }).lean(),
+      syncTableStatusFromActiveOrders(cafeId, fromTableNumber, { tableDoc: fromValidated.table }),
+      syncTableStatusFromActiveOrders(cafeId, toTableNumber, { tableDoc: toValidated.table }),
+    ]);
+
+    for (const movedOrder of movedOrders) {
+      emitCafeEvent(cafeId, "ORDER_UPDATED", movedOrder);
+    }
+
+    return res.json({
+      fromTableNumber,
+      toTableNumber,
+      movedCount: movedOrders.length,
+      orders: movedOrders,
+    });
   } catch (error) {
     return res.status(error.status || 500).json({ message: error.message || "Server error", error });
   }
